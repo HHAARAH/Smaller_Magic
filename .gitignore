@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# Model weights (auto-downloaded on first run by gesture.py)
+assets/models/*.task
+assets/models/*.part
+
+# Runtime junk / logs
+debug.log
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
