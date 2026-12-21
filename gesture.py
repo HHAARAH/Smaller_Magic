@@ -1,14 +1,13 @@
-"""Camera capture + MediaPipe hand landmarks + gesture state machine (runs in a worker thread).
+"""Camera capture + MediaPipe hand landmarks + gesture state machine + rune tracing (worker thread).
 
-Gesture rules:
-  Fist                              -> READY (arm)
-  Fist, then Scissors (V sign)      -> fireball
-  Fist, then open Palm              -> lightning
-  Fist, then Index finger (point)   -> missile
-After each cast the hand must return to a fist to re-arm; losing the hand cancels READY.
+Casting model: every spell is a (prep gesture -> release gesture) combo declared in rooms.SPELLS.
+  - Hold a "prep" gesture (Fist / Scissors / Palm / Point) to arm it.
+  - Switch to the matching release gesture to cast. After a cast you must change gesture again
+    (or keep holding the release gesture for HOLD_REARM seconds) before it can arm as a new prep.
+  - In rune mode (entered with F near a rune lock) casting is suppressed and the index fingertip
+    stroke is collected and classified against the rune templates.
 """
 import contextlib
-import math
 import os
 import shutil
 import sys
@@ -22,18 +21,19 @@ os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "magic
 
 import numpy as np
 
+import rune
+from rooms import GESTURE_LABEL, PREP_GESTURES, SPELL_BY_COMBO
+
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/1/hand_landmarker.task")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEL = os.path.join(HERE, "assets", "models", "hand_landmarker.task")
 
-GESTURE_LABEL = {"fist": "Fist", "scissors": "Scissors", "palm": "Palm", "point": "Point", "other": "Other"}
-SKILL_BY_GESTURE = {"scissors": "fireball", "palm": "lightning", "point": "missile"}
-
 # How long (seconds) a gesture must stay stable before it is confirmed.
-# "point" gets a slightly longer window because it tends to flash briefly while opening the hand.
 STABLE_TIME = {"fist": 0.10, "scissors": 0.15, "palm": 0.15, "point": 0.20}
-LOST_TIMEOUT = 0.35  # READY is cancelled if the hand stays out of frame longer than this
+LOST_TIMEOUT = 0.35   # READY is cancelled if the hand stays out of frame longer than this
+HOLD_REARM = 0.60     # holding a release gesture this long turns it into the next prep
+TRACE_END_GAP = 0.20  # seconds without tracing before a rune stroke is finalized
 
 HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -47,49 +47,61 @@ HAND_CONNECTIONS = [
 PANEL_W, PANEL_H = 320, 240
 
 
-def classify_landmarks(pts):
-    """Classify a hand gesture from the 21 MediaPipe hand landmarks.
-
-    pts: (21, 3) coordinates (metric world landmarks are preferred; they are rotation invariant).
-    A finger counts as extended when its tip is clearly farther from the wrist than its PIP joint.
-    """
+def finger_flags(pts):
+    """Return (index, middle, ring, pinky) extended flags from the 21 hand landmarks."""
     pts = np.asarray(pts, dtype=np.float32)
     wrist = pts[0]
 
-    def dist(i):
+    def d(i):
         return float(np.linalg.norm(pts[i] - wrist))
 
-    index = dist(8) > dist(6) * 1.12
-    middle = dist(12) > dist(10) * 1.12
-    ring = dist(16) > dist(14) * 1.12
-    pinky = dist(20) > dist(18) * 1.12
+    return (d(8) > d(6) * 1.12, d(12) > d(10) * 1.12, d(16) > d(14) * 1.12, d(20) > d(18) * 1.12)
+
+
+def classify_flags(flags):
+    index, middle, ring, pinky = flags
     if not (index or middle or ring or pinky):
         return "fist"
     if index and middle and not ring and not pinky:
         return "scissors"
-    if index and middle and ring:  # 3-4 extended fingers are treated as an open palm (pinky detection is noisy)
+    if index and middle and ring:  # 3-4 extended fingers count as an open palm
         return "palm"
     if index and not middle and not ring and not pinky:
         return "point"
     return "other"
 
 
+def classify_landmarks(pts):
+    """Classify a hand pose from 21 MediaPipe landmarks (metric world landmarks preferred)."""
+    return classify_flags(finger_flags(pts))
+
+
 class GestureFSM:
-    """Debounced state machine: fist to arm, then switch to a gesture to cast."""
+    """Debounced prep -> release combo state machine with rune-mode suppression."""
 
     def __init__(self):
         self.present = False      # is a hand visible in the current frame
         self.raw = "none"         # instant classification of the current frame
         self.gesture = None       # confirmed gesture (None until something is stable)
-        self.armed = False        # currently in READY state (fist held)
+        self.armed_prep = None    # prep gesture currently armed (Fist / Scissors / Palm / Point)
+        self.spent = None         # release gesture just used to cast; locked until gesture changes
+        self.spent_since = 0.0
         self.candidate = None
         self.cand_since = 0.0
         self.last_hand = -10.0
         self.last_cast = None
         self.last_cast_time = -10.0
+        self._suppressed = False
 
-    def update(self, raw, t):
-        """Feed one frame classification (raw=None when no hand is detected); return [(kind, value)] events."""
+    @property
+    def armed(self):
+        return self.armed_prep is not None
+
+    def update(self, raw, t, allow_cast=True):
+        """Feed one frame classification (raw=None when no hand is detected).
+
+        Returns events: ("arm", prep_gesture) or ("cast", spell_id).
+        """
         events = []
         if raw is None:
             self.present = False
@@ -97,17 +109,31 @@ class GestureFSM:
             self.candidate = None
             if t - self.last_hand > LOST_TIMEOUT:
                 self.gesture = None
-                self.armed = False
+                self.armed_prep = None
+                self.spent = None
             return events
 
         self.present = True
         self.last_hand = t
         self.raw = raw
-        if raw == "other":
+
+        if not allow_cast:
+            self.armed_prep = None
+            self.spent = None
+            self._suppressed = True
+        elif self._suppressed:
+            self._suppressed = False
+            if self.gesture in PREP_GESTURES:
+                self.armed_prep = self.gesture
+                events.append(("arm", self.gesture))
+
+        if raw == "other" or raw not in GESTURE_LABEL:
             self.candidate = None
             return events
         if self.gesture == raw:
             self.candidate = None
+            if allow_cast:
+                self._maybe_rearm(t, events)
             return events
         if self.candidate != raw:
             self.candidate = raw
@@ -116,23 +142,39 @@ class GestureFSM:
         if t - self.cand_since < STABLE_TIME.get(raw, 0.15):
             return events
 
-        prev = self.gesture
         self.gesture = raw
         self.candidate = None
-        if raw == "fist":
-            if not self.armed:
-                self.armed = True
-                events.append(("arm", None))
-        elif prev == "fist" and self.armed:
-            skill = SKILL_BY_GESTURE.get(raw)
-            self.armed = False
-            if skill is not None:
-                self.last_cast = skill
-                self.last_cast_time = t
-                events.append(("cast", skill))
-        else:
-            self.armed = False
+        if not allow_cast:
+            self.armed_prep = None
+            self.spent = None
+            return events
+        if raw == self.spent:
+            return events
+        self.spent = None
+        if self.armed_prep is not None:
+            if raw != self.armed_prep:
+                spell = SPELL_BY_COMBO.get((self.armed_prep, raw))
+                if spell is not None:
+                    self.armed_prep = None
+                    self.spent = raw
+                    self.spent_since = t
+                    self.last_cast = spell
+                    self.last_cast_time = t
+                    events.append(("cast", spell))
+                    return events
+                self.armed_prep = None
+        if raw in PREP_GESTURES:
+            self.armed_prep = raw
+            events.append(("arm", raw))
         return events
+
+    def _maybe_rearm(self, t, events):
+        if self.spent is not None and self.spent == self.gesture and (t - self.spent_since) >= HOLD_REARM:
+            g = self.spent
+            self.spent = None
+            if g in PREP_GESTURES and self.armed_prep is None:
+                self.armed_prep = g
+                events.append(("arm", g))
 
 
 def ensure_model(path):
@@ -200,7 +242,10 @@ def _open_camera(index):
 
 
 class GestureCamera(threading.Thread):
-    """Worker thread: camera -> hand landmarks -> gesture events; read via snapshot()/drain_events()."""
+    """Worker thread: camera -> hand landmarks -> gesture events + rune strokes.
+
+    Read from the main thread via snapshot() / drain_events(); toggle rune mode with set_rune_mode().
+    """
 
     def __init__(self, camera_index=0, model_path=DEFAULT_MODEL, enabled=True):
         super().__init__(daemon=True, name="gesture-camera")
@@ -212,13 +257,27 @@ class GestureCamera(threading.Thread):
         self._frame = None
         self._events = deque()
         self._fsm = GestureFSM()
+        self._rune_mode = False
+        # rune stroke tracing state (worker thread only)
+        self._tracing = False
+        self._stroke = []
+        self._done_stroke = None
+        self._last_trace_t = 0.0
+        self._last_rune = None
+        self._last_rune_t = -10.0
         self._status = {
             "hand": False,
             "raw": "none",
             "armed": False,
+            "prep": None,
             "confirmed": None,
             "error": None if enabled else "Gesture module disabled",
             "fps": 0.0,
+            "rune_mode": False,
+            "tracing": False,
+            "stroke": [],
+            "rune_result": None,
+            "rune_ts": -10.0,
         }
 
     def snapshot(self):
@@ -232,12 +291,26 @@ class GestureCamera(threading.Thread):
             self._events.clear()
             return events
 
+    def set_rune_mode(self, flag):
+        self._rune_mode = bool(flag)
+
     def stop(self):
         self._stop_evt.set()
 
     def _publish(self, **kw):
         with self._lock:
             self._status.update(kw)
+
+    def _finalize_stroke(self, t_now, events):
+        finished = self._stroke
+        self._tracing = False
+        self._stroke = []
+        self._done_stroke = finished
+        name, score, margin, attempted = rune.recognize(finished)
+        self._last_rune = name if attempted else None
+        self._last_rune_t = t_now
+        if attempted:
+            events.append(("rune", name))
 
     def run(self):
         if not self.enabled:
@@ -268,7 +341,7 @@ class GestureCamera(threading.Thread):
             cap = _open_camera(self.camera_index)
             if cap is None:
                 self._publish(error="Camera unavailable")
-                print("[gesture] cannot open camera (index=%s); keys 1/2/3 still work as fallback"
+                print("[gesture] cannot open camera (index=%s); keys 1-6 still work as fallback"
                       % self.camera_index)
                 return
             self._publish(error=None)
@@ -299,6 +372,8 @@ class GestureCamera(threading.Thread):
 
                 raw = None
                 lm_px = None
+                tip = None
+                tracing_now = False
                 if result is not None and result.hand_landmarks:
                     lm = result.hand_landmarks[0]
                     lm_px = [(p.x * w, p.y * h) for p in lm]
@@ -306,10 +381,30 @@ class GestureCamera(threading.Thread):
                         pts = np.array([(p.x, p.y, p.z) for p in result.hand_world_landmarks[0]], dtype=np.float32)
                     else:
                         pts = np.array([(p.x * w, p.y * h, p.z * w) for p in lm], dtype=np.float32)
-                    raw = classify_landmarks(pts)
+                    flags = finger_flags(pts)
+                    raw = classify_flags(flags)
+                    # rune drawing uses the index fingertip while the middle finger stays curled
+                    tracing_now = bool(flags[0] and not flags[1])
+                    tip = (lm[8].x, lm[8].y)
 
-                events = self._fsm.update(raw, time.perf_counter())
+                t_now = time.perf_counter()
+                events = self._fsm.update(raw, t_now, allow_cast=not self._rune_mode)
 
+                # collect / finalize the rune stroke
+                if tracing_now and tip is not None:
+                    if not self._tracing:
+                        self._tracing = True
+                        self._stroke = [tip]
+                        self._done_stroke = None
+                    else:
+                        lx, ly = self._stroke[-1]
+                        if (tip[0] - lx) ** 2 + (tip[1] - ly) ** 2 >= 0.0004:
+                            self._stroke.append(tip)
+                    self._last_trace_t = t_now
+                elif self._tracing and (t_now - self._last_trace_t) > TRACE_END_GAP:
+                    self._finalize_stroke(t_now, events)
+
+                # annotated camera thumbnail
                 small = cv2.resize(rgb, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
                 if lm_px is not None:
                     k = PANEL_W / float(w)
@@ -318,9 +413,14 @@ class GestureCamera(threading.Thread):
                         pb = (int(lm_px[b][0] * k), int(lm_px[b][1] * k))
                         cv2.line(small, pa, pb, (120, 240, 255), 1, cv2.LINE_AA)
                     for i, (px, py) in enumerate(lm_px):
-                        tip = i in (4, 8, 12, 16, 20)
-                        col = (255, 220, 110) if tip else (255, 255, 255)
-                        cv2.circle(small, (int(px * k), int(py * k)), 4 if tip else 2, col, -1, cv2.LINE_AA)
+                        is_tip = i in (4, 8, 12, 16, 20)
+                        col = (255, 220, 110) if is_tip else (255, 255, 255)
+                        cv2.circle(small, (int(px * k), int(py * k)), 4 if is_tip else 2, col, -1, cv2.LINE_AA)
+                stroke_show = self._stroke if self._tracing else (self._done_stroke or [])
+                if len(stroke_show) >= 2:
+                    pts_px = [(int(x * PANEL_W), int(y * PANEL_H)) for x, y in stroke_show]
+                    for a, b in zip(pts_px[:-1], pts_px[1:]):
+                        cv2.line(small, a, b, (130, 235, 255), 2, cv2.LINE_AA)
 
                 dtf = now - last_t
                 last_t = now
@@ -333,9 +433,15 @@ class GestureCamera(threading.Thread):
                         hand=self._fsm.present,
                         raw=self._fsm.raw,
                         armed=self._fsm.armed,
+                        prep=self._fsm.armed_prep,
                         confirmed=self._fsm.gesture,
                         error=None,
                         fps=round(fps, 1),
+                        rune_mode=self._rune_mode,
+                        tracing=self._tracing,
+                        stroke=list(stroke_show),
+                        rune_result=self._last_rune,
+                        rune_ts=self._last_rune_t,
                     )
                     if events:
                         self._events.extend(events)

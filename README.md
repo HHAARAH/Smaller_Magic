@@ -1,46 +1,107 @@
 # Smaller Magic
 
-A small, toy recreation of the "Small Magic" idea: a single-screen 2D side-scrolling arena demo
-where a little mage fights waves of monsters. Movement is on the keyboard, spells are cast with
-**hand gestures** captured by your webcam (MediaPipe + OpenCV), and every spell auto-targets the
-nearest enemy.
+A small, toy recreation of the "Small Magic" idea, kept intentionally minimal: a rune-drawing,
+room-based dungeon exploration demo where a little mage fights monsters with **hand gestures**
+captured by your webcam (MediaPipe + OpenCV) and unlocks doors and chests by **drawing runes in
+the air** with the index finger.
 
 No image or audio assets are used: all visuals are drawn procedurally with pygame primitives and
 all sound effects are synthesized with numpy at startup.
 
 ## Features
 
-- Camera hand tracking on a worker thread (MediaPipe Hand Landmarker, VIDEO mode)
-- Debounced gesture state machine: Fist = READY, then switch to Scissors / Open palm / Index finger
-  to cast Fireball / Lightning / Missile
-- Auto-targeting spells with cooldowns: splash-damage fireball, chain lightning (up to 4 targets),
-  triple homing missiles
-- 3 waves of slimes and bats plus the final boss "Slime King" (enrages at 50% HP, acid shots, minions)
-- Keyboard controls (WASD or arrow keys) and keyboard fallback casting (1 / 2 / 3)
-- Synthesized sound effects, particles, screen shake, camera picture-in-picture with skeleton overlay
-- Windows IME keys are explicitly detached on startup so Chinese input methods cannot swallow game keys
+- 8-room dungeon laid out on a 2 x 4 grid: exploration, ladders, one-way platforms, elemental
+  obstacles, rune-locked doors and rune-locked chests, optional healing spring room
+- 6 spells, each cast with a unique **prep -> release** gesture combo; every spell auto-targets
+  the nearest enemy (or the nearest obstacle it can affect)
+- 3 new spells hidden in rune chests: Water Jet, Fire Rocket and Frost
+- Runes drawn in the air with the index finger: **Triangle**, **Circle**, **Zigzag**; press `F`
+  near a rune seal to enter rune mode, then draw and lower your hand to submit
+- Elemental counters: Fire burns vines, Water Jet extinguishes flame walls and softens clay
+  golems, Lightning shatters hardened clay golems, Fire Rocket breaks cracked walls, Frost freezes
+  a magma pool into a walkable ice bridge
+- Minimap in the bottom-right HUD dock showing room layout, connections, visited rooms, current
+  position, unopened chests and the boss room
+- Codex (`C` / `Tab`) that records discovered spells, monsters and obstacles with their counters
+- Boss fight against the Slime King (enrages at 50% HP, acid shots, stomps, minions)
+- Death sends you back to the entrance with full HP while keeping all progress (spells, opened
+  chests, unlocked doors, destroyed obstacles, frozen pools, codex)
+- Keyboard fallback for everything: `1`-`6` cast spells, `7`/`8`/`9` simulate drawing runes
+- Windows IME keys are explicitly detached on startup so Chinese input methods cannot swallow keys
 
-## Gestures
+## Spells
 
-| Gesture sequence     | Spell     | Behavior                                          |
-|----------------------|-----------|---------------------------------------------------|
-| Fist (hold)          | READY     | Staff glows gold, nearest enemy gets a reticle    |
-| Fist -> Scissors     | Fireball  | Fast homing blast, 34 direct damage + splash      |
-| Fist -> Open palm    | Lightning | Instant chain lightning, up to 4 targets, 26 each |
-| Fist -> Index finger | Missile   | 3 homing missiles, 16 damage each                 |
+| Prep -> Release        | Spell       | Cooldown | Effect                                              |
+|------------------------|-------------|----------|-----------------------------------------------------|
+| Fist -> Scissors       | Fireball    | 1.0 s    | Homing blast, 34 direct + splash; burns vines       |
+| Fist -> Open palm      | Lightning   | 2.8 s    | Instant chain lightning, up to 4 targets, 26 each   |
+| Fist -> Index finger   | Missile     | 1.6 s    | 3 homing missiles, 16 each                          |
+| Scissors -> Open palm  | Water Jet   | 1.6 s    | Piercing wave, 40; extinguishes Flame Wall, softens Clay Golem |
+| Index finger -> Scissors | Fire Rocket | 2.2 s  | Big splash explosion, 70 + 38; breaks Cracked Wall  |
+| Open palm -> Index finger | Frost    | 1.8 s    | Cone burst, 20 + chills enemies; freezes Magma Pool |
 
-Return to a fist after each cast to re-arm. Losing the hand for ~0.35 s cancels READY.
+Casting rules: hold a prep gesture to arm it, then switch to the matching release gesture.
+After a cast, change gesture again to arm the next prep, or keep holding the release pose for
+0.6 s to ready it as the next prep. Losing the hand for ~0.35 s cancels READY.
+
+## Runes
+
+Stand near a rune-locked door or chest, press `F` (rune mode suppresses spell casting), hold up
+your index finger and draw the shape shown on the seal in the air. Lower the hand for ~0.2 s to
+submit. The drawing pad shows a ghost of the required rune and your live stroke.
+
+| Rune     | Shape          | Fallback key |
+|----------|----------------|--------------|
+| Triangle | closed triangle| `7`          |
+| Circle   | closed circle  | `8`          |
+| Zigzag   | Z-shaped stroke| `9`          |
+
+## Dungeon layout and progression
+
+```
+row 0:  Sealed Study (0,0)  --  Rune Vault (1,0)  --  Broken Gallery (2,0)  --  Slime King's Lair (3,0)
+                                      |                       |
+row 1:  Entrance Hall (0,1) --  Overgrown Hall (1,1) --  Furnace Room (2,1) --  Sunken Cellar (3,1)
+```
+
+Progression (no deadlock: every gate can be opened with what you already have):
+
+1. **Entrance Hall** -> east to **Overgrown Hall**.
+2. **Overgrown Hall**: burn Thorn Vines with Fireball to open the east door; climb the ladder and
+   take the upper portal to the **Rune Vault**.
+3. **Rune Vault**: draw Circle at the chest for **Water Jet**. Optional: the west door (Triangle)
+   leads to the **Sealed Study** with a reusable healing spring.
+4. **Broken Gallery**: dodge/shatter the Clay Golem (Lightning or Water Jet), extinguish the
+   Flame Wall with Water Jet, climb to the chest and draw Zigzag for **Fire Rocket**.
+5. **Furnace Room** (via ladder from Overgrown, or the hatch from the gallery): break the Cracked
+   Wall with Fire Rocket, enter the **Sunken Cellar**.
+6. **Sunken Cellar**: draw Triangle at the chest for **Frost**.
+7. Back in **Broken Gallery**: freeze the Magma Pool with Frost, cross the ice bridge, draw
+   Triangle to break the boss seal and enter the **Slime King's Lair**.
+
+| Obstacle      | Blocking? | Countered by                     |
+|---------------|-----------|----------------------------------|
+| Thorn Vines   | yes       | Fireball, Fire Rocket            |
+| Flame Wall    | yes       | Water Jet                        |
+| Cracked Wall  | yes       | Fire Rocket (explosions only)    |
+| Magma Pool    | hazard    | Frost (freezes a walkable bridge)|
+| Clay Golem    | enemy     | Lightning (shatters), Water Jet (softens; immune to Fire / Arcane while hardened) |
+| Rune Seal     | yes       | Draw the matching rune in F mode |
 
 ## Controls
 
-| Input                       | Action                                              |
-|-----------------------------|-----------------------------------------------------|
-| A / D or Left / Right       | Move                                                |
-| W / Up / Space              | Jump                                                |
-| S / Down                    | Crouch (fast-fall while airborne)                   |
-| 1 / 2 / 3                   | Keyboard fallback cast (Fireball / Lightning / Missile) |
-| R or Enter (result screen)  | Play again                                          |
-| ESC                         | Quit                                                |
+| Input                              | Action                                          |
+|------------------------------------|-------------------------------------------------|
+| A / D or Left / Right              | Move                                            |
+| W / Up                             | Jump (also climb ladders when touching one)     |
+| S / Down                           | Crouch on ground, fast-fall in air, drop through one-way platforms, descend ladders from a ledge, enter floor hatches |
+| Space                              | Jump / hop off a ladder                         |
+| F                                  | Toggle rune mode near a rune seal (ESC cancels) |
+| C / Tab                            | Open / close the codex (pauses the game)        |
+| 1 - 6                              | Keyboard fallback cast (Fireball, Lightning, Missile, Water Jet, Fire Rocket, Frost) |
+| 7 / 8 / 9                          | Keyboard fallback runes (Triangle, Circle, Zigzag) |
+| R or Enter (victory screen)        | Play again                                      |
+| ESC                                | Close codex / cancel rune mode / quit           |
 
 ## Requirements
 
@@ -59,18 +120,20 @@ python -m venv .venv
 .venv\Scripts\python.exe main.py
 ```
 
-Optional arguments: `--no-camera` (disable gestures, cast with 1/2/3 only), `--camera N` (camera index),
-`--mute` (no sound).
+Optional arguments: `--no-camera` (disable gestures; cast with 1-6 and simulate runes with 7-9),
+`--camera N` (camera index), `--mute` (no sound).
 
 On first launch `assets/models/hand_landmarker.task` (~7.8 MB) is downloaded automatically from
 Google Storage if it is missing; the model file is git-ignored.
 
 ## Project layout
 
-- `main.py` - entry point: window, menu / playing / win / lose state machine, keyboard and gesture input
-- `gesture.py` - camera capture + MediaPipe hand landmarker + gesture classifier + debounced FSM
-- `game.py` - pure gameplay simulation: player, skills, enemies, waves, projectiles, effect state
-- `render.py` - all drawing: procedural scene, characters, HUD, camera PiP, menu and result screens
+- `main.py` - entry point: window, menu / playing / victory states, keyboard and gesture input, codex pause
+- `gesture.py` - camera capture + MediaPipe hand landmarker + prep/release combo FSM + rune stroke tracing
+- `rune.py` - rune templates and stroke recognizer (resample, per-axis normalise, rotation search, trimmed cyclic distance)
+- `rooms.py` - static data: spells, runes, codex entries, enemy/obstacle stats and the 8 room layouts
+- `game.py` - gameplay simulation: player physics (platforms, ladders), rooms/doors/chests, six spells, elemental damage, codex progress, respawn
+- `render.py` - all drawing: procedural scene, room decor, effects, HUD dock with camera PiP and minimap, rune pad, codex, menu and victory screens
 - `audio.py` - procedural sound effects built from numpy waveforms
 - `run.bat` - one-click Windows launcher
 
@@ -79,7 +142,9 @@ Google Storage if it is missing; the model file is git-ignored.
 - **Keys not responding**: the game detaches the IME automatically (`main._disable_ime()`). If keys
   still misbehave, switch your input method to English mode.
 - **Camera unavailable / no hand detected**: make sure no other application holds the webcam, keep
-  your hand well lit and inside the frame. Keys 1/2/3 keep working as a fallback.
-- **Gesture misfires or feels slow**: tune the finger-extension ratio (`1.12`) in
-  `classify_landmarks()` or the timings in `STABLE_TIME` inside `gesture.py`.
+  your hand well lit and inside the frame. Keys 1-6 and 7-9 keep the whole demo completable.
+- **Gesture feels slow or misfires**: tune the finger-extension ratio (`1.12`) in `finger_flags()`
+  or the timings in `STABLE_TIME` / `HOLD_REARM` inside `gesture.py`.
+- **Rune not recognized**: draw larger, slower and keep the middle finger curled (the tracer uses
+  the index fingertip only). Recognition thresholds live at the top of `rune.py`.
 - **"sound disabled" message**: no usable audio device; the game runs muted.
