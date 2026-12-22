@@ -25,6 +25,34 @@ RUNE_COLOR = {
     "zigzag": (255, 222, 128),
 }
 
+RUNE_PAD_PANEL = pygame.Rect(320, 96, 360, 332)
+RUNE_PAD_CANVAS = pygame.Rect(392, 178, 216, 156)
+
+
+def _fit_stroke(stroke, canvas):
+    """Auto-centre and auto-scale a normalised stroke so it fills the pad canvas.
+
+    The hand position in the camera frame does not matter: wherever and however large the
+    rune was drawn, the preview is centred and fitted into the canvas with true 4:3 aspect.
+    """
+    if not stroke or len(stroke) < 2:
+        return []
+    pts = [(u * 4.0 / 3.0, v) for u, v in stroke]
+    minx = min(p[0] for p in pts)
+    maxx = max(p[0] for p in pts)
+    miny = min(p[1] for p in pts)
+    maxy = max(p[1] for p in pts)
+    w = max(maxx - minx, 1e-4)
+    h = max(maxy - miny, 1e-4)
+    hw = canvas.w * 0.5 - 10.0
+    hh = canvas.h * 0.5 - 10.0
+    scale = min((2.0 * hw) / w, (2.0 * hh) / h, 620.0)
+    cx0 = (minx + maxx) * 0.5
+    cy0 = (miny + maxy) * 0.5
+    ccx, ccy = canvas.centerx, canvas.centery
+    return [(ccx + (px - cx0) * scale, ccy + (py - cy0) * scale) for px, py in pts]
+
+
 ROBE = (66, 78, 214)
 ROBE_DARK = (43, 50, 150)
 ROBE_LIGHT = (98, 110, 240)
@@ -1006,50 +1034,49 @@ class Renderer:
         target = game.rune_target
         rune_name = target["rune"] if target is not None else "circle"
         rcol = RUNE_COLOR.get(rune_name, (186, 156, 255))
-        cx = int(PLAY_W // 2)
-        panel = pygame.Rect(cx - 180, 96, 360, 332)
+        panel = RUNE_PAD_PANEL
+        canvas = RUNE_PAD_CANVAS
+        cx = panel.centerx
         self.fx.fill((8, 5, 20, 150))
         s.blit(self.fx, (0, 0))
         _rr(s, (20, 14, 42), panel.x, panel.y, panel.w, panel.h, 18)
         _rr(s, rcol, panel.x, panel.y, panel.w, panel.h, 18, 3)
         self._text(s, "RUNE MODE", 18, GOLD, (cx, panel.y + 10), "midtop", bold=True)
-        self._text(s, f"Draw: {RUNE_LABEL[rune_name]}", 17, rcol, (cx, panel.y + 36), "midtop", bold=True)
+        self._text(s, f"Draw: {RUNE_LABEL[rune_name]}", 17, rcol, (cx, panel.y + 34), "midtop", bold=True)
 
-        pcx, pcy = cx, panel.y + 152
-        # ghost glyph
-        self._draw_rune_glyph(s, rune_name, pcx, pcy, 56, (64, 52, 104), 5)
-        self._draw_rune_glyph(s, rune_name, pcx, pcy, 56, (96, 80, 150), 2)
-        # live stroke (normalised camera coordinates -> pad box)
         status = self._last_status or {}
-        stroke = status.get("stroke") or []
-        if len(stroke) >= 2:
-            pts = [(pcx + (sx - 0.5) * 250.0, pcy + (sy - 0.5) * 190.0) for sx, sy in stroke]
-            if len(pts) >= 2:
-                pygame.draw.lines(s, (40, 120, 200), False, pts, 8)
-                pygame.draw.lines(s, (110, 220, 255), False, pts, 4)
-                pygame.draw.lines(s, (236, 252, 255), False, pts, 1)
-        elif status.get("tracing"):
-            pass
+        mouse_stroke = getattr(game, "mouse_stroke", None)
+        drawing = bool(status.get("tracing")) or mouse_stroke is not None
+        if status.get("error"):
+            self._text(s, "Camera unavailable: hold the mouse button on this pad, or press 7/8/9", 12,
+                       (255, 200, 140), (cx, panel.y + 58), "midtop", bold=True)
+        elif drawing:
+            self._text(s, "Drawing... release SPACE / mouse button to submit", 13, (130, 235, 255),
+                       (cx, panel.y + 57), "midtop", bold=True)
         else:
-            self._text(s, "Draw the rune in the air with your index finger", 13, (170, 162, 205),
-                       (cx, pcy), "center")
+            self._text(s, "Hold SPACE and trace the rune in the air with your index finger", 12,
+                       (206, 198, 236), (cx, panel.y + 53), "midtop")
+            self._text(s, "or hold the left mouse button and draw right here", 12,
+                       (206, 198, 236), (cx, panel.y + 68), "midtop")
+
+        # ghost glyph shows the target shape
+        self._draw_rune_glyph(s, rune_name, canvas.centerx, canvas.centery, 44, (52, 42, 86), 6)
+        self._draw_rune_glyph(s, rune_name, canvas.centerx, canvas.centery, 44, (88, 74, 138), 2)
+        # live stroke: auto-centred and auto-scaled into the canvas (hand position does not matter)
+        stroke = mouse_stroke if mouse_stroke else (status.get("stroke") or [])
+        if len(stroke) >= 2:
+            pts = _fit_stroke(stroke, canvas)
+            if len(pts) >= 2:
+                pygame.draw.lines(s, (36, 110, 190), False, pts, 9)
+                pygame.draw.lines(s, (110, 220, 255), False, pts, 5)
+                pygame.draw.lines(s, (236, 252, 255), False, pts, 2)
+                _circ(s, (255, 255, 255), pts[-1][0], pts[-1][1], 4)
 
         fb = game.rune_feedback
         if fb is not None:
-            self._text(s, fb[0], 17, fb[1], (cx, panel.y + 264), "center", bold=True, shadow=True)
-            nxt = 292
-        else:
-            nxt = 278
-        err = status.get("error")
-        if err:
-            hint = "Camera unavailable: press 7 (Triangle) / 8 (Circle) / 9 (Zigzag)"
-            self._text(s, hint, 12, (255, 200, 140), (cx, panel.y + nxt), "center", bold=True)
-        else:
-            self._text(s, "F / ESC to cancel    ·    Fallback keys: 7 Triangle · 8 Circle · 9 Zigzag",
-                       12, (176, 168, 210), (cx, panel.y + nxt), "center")
-            if target is not None:
-                self._text(s, f"Reward: unlock this rune seal ({RUNE_LABEL[target['rune']]})",
-                           12, (150, 144, 190), (cx, panel.y + nxt + 18), "center")
+            self._text(s, fb[0], 17, fb[1], (cx, panel.y + 248), "center", bold=True, shadow=True)
+        hint = "F / ESC cancel  ·  Fallback keys: 7 Triangle · 8 Circle · 9 Zigzag"
+        self._text(s, hint, 12, (176, 168, 210), (cx, panel.bottom - 26), "center")
 
     def _draw_banner(self, banner):
         title, sub, bt, dur = banner
@@ -1347,7 +1374,7 @@ class Renderer:
         if err:
             line, col = "Use keys 1-6 / 7-9 fallback", (190, 180, 220)
         elif rune_mode:
-            line, col = "RUNE MODE · draw with index finger", (120, 222, 255)
+            line, col = "RUNE MODE · Hold SPACE to draw", (120, 222, 255)
         elif not hand:
             line, col = "Show your hand in frame", (170, 160, 205)
         elif prep == "fist":
@@ -1460,7 +1487,10 @@ class Renderer:
         y += 26
         self._text(s, "RUNES & EXPLORATION", 19, GOLD, (x0, y), "topleft", bold=True)
         y += 28
-        self._text(s, "Stand near a rune seal, press F, then draw the rune with your index finger:", 14,
+        self._text(s, "Near a rune seal press F, then hold SPACE and draw the rune with your index finger", 14,
+                   (240, 234, 255), (x0, y), "topleft")
+        y += 21
+        self._text(s, "(release SPACE to submit). Or hold the left mouse button and draw on the pad.", 14,
                    (240, 234, 255), (x0, y), "topleft")
         y += 24
         for i, rname in enumerate(RUNES):

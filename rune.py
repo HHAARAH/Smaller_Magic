@@ -16,8 +16,8 @@ ROTATION_STEP_DEG = 9
 RUNES = ("triangle", "circle", "zigzag")
 RUNE_LABEL = {"triangle": "Triangle", "circle": "Circle", "zigzag": "Zigzag"}
 
-MIN_BBOX = 0.08       # minimum stroke bounding-box diagonal (normalised camera coordinates)
-MIN_LENGTH = 0.30     # minimum stroke path length (normalised camera coordinates)
+MIN_BBOX = 0.05       # minimum stroke bounding-box diagonal (normalised camera coordinates)
+MIN_LENGTH = 0.16     # minimum stroke path length (normalised camera coordinates)
 ACCEPT_SCORE = 0.20   # maximum trimmed mean point distance for a match
 ACCEPT_MARGIN = 0.030  # best template must beat the runner-up by at least this much
 

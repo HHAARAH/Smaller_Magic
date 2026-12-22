@@ -339,6 +339,7 @@ class Game:
         self.doors_cd = 0.0
         self.rune_target = None       # nearest rune-locked door/chest in reach
         self.rune_mode = False        # true while the drawing pad is open (toggled with F)
+        self.mouse_stroke = None      # in-progress mouse stroke on the rune pad (list of 0..1 coords)
         self.rune_feedback = None     # [text, color, life]
         self.respawn_t = 0.0
         self.boss_t = 0.0
@@ -447,6 +448,7 @@ class Game:
         self.bolts = []
         self.rune_mode = False
         self.rune_target = None
+        self.mouse_stroke = None
         self.rune_feedback = None
         self.boss_spawned = False
         self.boss_t = 1.1 if room.get("boss") else 0.0
@@ -617,6 +619,7 @@ class Game:
             self.add_floater(ch.x, ch.y - 84.0, spec["name"], spec["color"], 20, life=1.4)
         self.rune_mode = False
         self.rune_target = None
+        self.mouse_stroke = None
         return True
 
     # ---------- main update ----------

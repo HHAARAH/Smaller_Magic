@@ -33,7 +33,9 @@ DEFAULT_MODEL = os.path.join(HERE, "assets", "models", "hand_landmarker.task")
 STABLE_TIME = {"fist": 0.10, "scissors": 0.15, "palm": 0.15, "point": 0.20}
 LOST_TIMEOUT = 0.35   # READY is cancelled if the hand stays out of frame longer than this
 HOLD_REARM = 0.60     # holding a release gesture this long turns it into the next prep
-TRACE_END_GAP = 0.20  # seconds without tracing before a rune stroke is finalized
+TRACE_MIN_STEP = 0.004  # minimum fingertip movement (normalised) between recorded stroke points
+TRACE_SMOOTH = 0.55     # EMA weight for new fingertip samples (higher = more responsive, less smooth)
+TRACE_MAX_POINTS = 600
 
 HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -177,6 +179,75 @@ class GestureFSM:
                 events.append(("arm", g))
 
 
+class RuneTracer:
+    """Explicit rune drawing session.
+
+    Holding the draw key (Space) starts collecting the (smoothed) index fingertip; releasing it
+    submits the stroke to the recognizer. Nothing is recorded between sessions, so pointing at
+    the screen or moving the hand before/after drawing never pollutes the rune.
+    """
+
+    def __init__(self):
+        self.tracing = False
+        self._hold_prev = False
+        self._stroke = []
+        self.done_stroke = None
+        self._smooth_pt = None
+        self.last_rune = None
+        self.last_rune_t = -10.0
+
+    def stroke_for_display(self):
+        return list(self._stroke if self.tracing else (self.done_stroke or []))
+
+    def update(self, rune_mode, hold, pointing, tip, t):
+        """Feed one frame. Returns [("rune", name_or_None)] when a drawing session is submitted."""
+        events = []
+        if not rune_mode:
+            if self.tracing:
+                self.tracing = False
+                self._stroke = []
+                self._smooth_pt = None
+            self._hold_prev = False
+            return events
+        if hold and not self._hold_prev:
+            self.tracing = True
+            self._stroke = []
+            self.done_stroke = None
+            self._smooth_pt = None
+        elif self.tracing and not hold:
+            events.extend(self._finalize(t))
+        self._hold_prev = bool(hold)
+        if self.tracing and hold and pointing and tip is not None:
+            if self._smooth_pt is None:
+                self._smooth_pt = (float(tip[0]), float(tip[1]))
+            else:
+                sx0, sy0 = self._smooth_pt
+                self._smooth_pt = (sx0 + (float(tip[0]) - sx0) * TRACE_SMOOTH,
+                                   sy0 + (float(tip[1]) - sy0) * TRACE_SMOOTH)
+            if not self._stroke:
+                self._stroke.append(self._smooth_pt)
+            else:
+                lx, ly = self._stroke[-1]
+                dx = self._smooth_pt[0] - lx
+                dy = self._smooth_pt[1] - ly
+                if dx * dx + dy * dy >= TRACE_MIN_STEP * TRACE_MIN_STEP and \
+                        len(self._stroke) < TRACE_MAX_POINTS:
+                    self._stroke.append(self._smooth_pt)
+        return events
+
+    def _finalize(self, t):
+        finished = self._stroke
+        self.tracing = False
+        self._stroke = []
+        self.done_stroke = finished
+        self._smooth_pt = None
+        name, score, margin, attempted = rune.recognize(finished)
+        self.last_rune = name
+        self.last_rune_t = t
+        # always report so the game can show feedback (None = not recognized / too small)
+        return [("rune", name if attempted else None)]
+
+
 def ensure_model(path):
     """Download the hand landmarker model into assets/models when it is missing."""
     if os.path.isfile(path) and os.path.getsize(path) > 1_000_000:
@@ -258,13 +329,8 @@ class GestureCamera(threading.Thread):
         self._events = deque()
         self._fsm = GestureFSM()
         self._rune_mode = False
-        # rune stroke tracing state (worker thread only)
-        self._tracing = False
-        self._stroke = []
-        self._done_stroke = None
-        self._last_trace_t = 0.0
-        self._last_rune = None
-        self._last_rune_t = -10.0
+        self._draw_hold = False        # set while Space is held in rune mode: explicit draw start/end
+        self._tracer = RuneTracer()
         self._status = {
             "hand": False,
             "raw": "none",
@@ -294,23 +360,16 @@ class GestureCamera(threading.Thread):
     def set_rune_mode(self, flag):
         self._rune_mode = bool(flag)
 
+    def set_draw_hold(self, flag):
+        """True while the draw key (Space) is held in rune mode: press starts, release submits."""
+        self._draw_hold = bool(flag)
+
     def stop(self):
         self._stop_evt.set()
 
     def _publish(self, **kw):
         with self._lock:
             self._status.update(kw)
-
-    def _finalize_stroke(self, t_now, events):
-        finished = self._stroke
-        self._tracing = False
-        self._stroke = []
-        self._done_stroke = finished
-        name, score, margin, attempted = rune.recognize(finished)
-        self._last_rune = name if attempted else None
-        self._last_rune_t = t_now
-        if attempted:
-            events.append(("rune", name))
 
     def run(self):
         if not self.enabled:
@@ -389,20 +448,8 @@ class GestureCamera(threading.Thread):
 
                 t_now = time.perf_counter()
                 events = self._fsm.update(raw, t_now, allow_cast=not self._rune_mode)
-
-                # collect / finalize the rune stroke
-                if tracing_now and tip is not None:
-                    if not self._tracing:
-                        self._tracing = True
-                        self._stroke = [tip]
-                        self._done_stroke = None
-                    else:
-                        lx, ly = self._stroke[-1]
-                        if (tip[0] - lx) ** 2 + (tip[1] - ly) ** 2 >= 0.0004:
-                            self._stroke.append(tip)
-                    self._last_trace_t = t_now
-                elif self._tracing and (t_now - self._last_trace_t) > TRACE_END_GAP:
-                    self._finalize_stroke(t_now, events)
+                # explicit rune drawing session: Space press starts collecting, release submits
+                events += self._tracer.update(self._rune_mode, self._draw_hold, tracing_now, tip, t_now)
 
                 # annotated camera thumbnail
                 small = cv2.resize(rgb, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
@@ -416,7 +463,7 @@ class GestureCamera(threading.Thread):
                         is_tip = i in (4, 8, 12, 16, 20)
                         col = (255, 220, 110) if is_tip else (255, 255, 255)
                         cv2.circle(small, (int(px * k), int(py * k)), 4 if is_tip else 2, col, -1, cv2.LINE_AA)
-                stroke_show = self._stroke if self._tracing else (self._done_stroke or [])
+                stroke_show = self._tracer.stroke_for_display()
                 if len(stroke_show) >= 2:
                     pts_px = [(int(x * PANEL_W), int(y * PANEL_H)) for x, y in stroke_show]
                     for a, b in zip(pts_px[:-1], pts_px[1:]):
@@ -438,10 +485,10 @@ class GestureCamera(threading.Thread):
                         error=None,
                         fps=round(fps, 1),
                         rune_mode=self._rune_mode,
-                        tracing=self._tracing,
+                        tracing=self._tracer.tracing,
                         stroke=list(stroke_show),
-                        rune_result=self._last_rune,
-                        rune_ts=self._last_rune_t,
+                        rune_result=self._tracer.last_rune,
+                        rune_ts=self._tracer.last_rune_t,
                     )
                     if events:
                         self._events.extend(events)

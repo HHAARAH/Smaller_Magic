@@ -46,9 +46,18 @@ After a cast, change gesture again to arm the next prep, or keep holding the rel
 
 ## Runes
 
-Stand near a rune-locked door or chest, press `F` (rune mode suppresses spell casting), hold up
-your index finger and draw the shape shown on the seal in the air. Lower the hand for ~0.2 s to
-submit. The drawing pad shows a ghost of the required rune and your live stroke.
+Stand near a rune-locked door or chest and press `F` (rune mode suppresses spell casting). Nothing
+is recorded until you start a drawing session:
+
+- **Air drawing**: hold `Space` to start collecting your index fingertip, trace the shape shown on
+  the seal, then release `Space` to submit (cancelling mid-stroke emits nothing).
+- **Mouse drawing** (works with or without a camera): hold the left mouse button on the drawing
+  pad, drag to trace the rune, release to submit.
+
+The fingertip stream is lightly smoothed and sampled densely, and the pad preview auto-centres and
+auto-scales your stroke, so it does not matter where in the camera frame you draw. The pad shows a
+ghost of the required rune, your live stroke and the judgement result. Fallback keys `7`/`8`/`9`
+submit Triangle / Circle / Zigzag instantly.
 
 | Rune     | Shape          | Fallback key |
 |----------|----------------|--------------|
@@ -95,7 +104,8 @@ Progression (no deadlock: every gate can be opened with what you already have):
 | A / D or Left / Right              | Move                                            |
 | W / Up                             | Jump (also climb ladders when touching one)     |
 | S / Down                           | Crouch on ground, fast-fall in air, drop through one-way platforms, descend ladders from a ledge, enter floor hatches |
-| Space                              | Jump / hop off a ladder                         |
+| Space                              | Jump / hop off a ladder (in rune mode: hold to draw the rune, release to submit) |
+| Left mouse button on rune pad      | Hold and drag to draw the rune with the mouse, release to submit |
 | F                                  | Toggle rune mode near a rune seal (ESC cancels) |
 | C / Tab                            | Open / close the codex (pauses the game)        |
 | 1 - 6                              | Keyboard fallback cast (Fireball, Lightning, Missile, Water Jet, Fire Rocket, Frost) |
@@ -129,7 +139,7 @@ Google Storage if it is missing; the model file is git-ignored.
 ## Project layout
 
 - `main.py` - entry point: window, menu / playing / victory states, keyboard and gesture input, codex pause
-- `gesture.py` - camera capture + MediaPipe hand landmarker + prep/release combo FSM + rune stroke tracing
+- `gesture.py` - camera capture + MediaPipe hand landmarker + prep/release combo FSM + `RuneTracer` (hold-to-draw sessions with fingertip smoothing)
 - `rune.py` - rune templates and stroke recognizer (resample, per-axis normalise, rotation search, trimmed cyclic distance)
 - `rooms.py` - static data: spells, runes, codex entries, enemy/obstacle stats and the 8 room layouts
 - `game.py` - gameplay simulation: player physics (platforms, ladders), rooms/doors/chests, six spells, elemental damage, codex progress, respawn
@@ -145,6 +155,7 @@ Google Storage if it is missing; the model file is git-ignored.
   your hand well lit and inside the frame. Keys 1-6 and 7-9 keep the whole demo completable.
 - **Gesture feels slow or misfires**: tune the finger-extension ratio (`1.12`) in `finger_flags()`
   or the timings in `STABLE_TIME` / `HOLD_REARM` inside `gesture.py`.
-- **Rune not recognized**: draw larger, slower and keep the middle finger curled (the tracer uses
-  the index fingertip only). Recognition thresholds live at the top of `rune.py`.
+- **Rune not recognized**: draw larger and slower while holding `Space`, and keep the middle finger
+  curled (air tracing uses the index fingertip only), or simply hold the left mouse button and draw
+  on the pad. Recognition thresholds live at the top of `rune.py` (`ACCEPT_SCORE`, `ACCEPT_MARGIN`).
 - **"sound disabled" message**: no usable audio device; the game runs muted.
