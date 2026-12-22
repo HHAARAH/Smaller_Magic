@@ -42,6 +42,10 @@ INK = (12, 7, 26)
 
 
 # ---------------------------------------------------------------- drawing helpers
+def _clamp(v, a, b):
+    return a if v < a else b if v > b else v
+
+
 def _ell(surf, color, cx, cy, rx, ry, width=0):
     rx = max(1, int(round(rx)))
     ry = max(1, int(round(ry)))
@@ -499,7 +503,6 @@ class Renderer:
         s = self.screen
         cx = ob.cx
         flash = ob.hit_flash > 0.0
-        x_end = ob.x + ob.w
         _rr(s, (46, 30, 26), cx - 22, GROUND_Y - 6, 44, 10, 4)
         for k in range(4):
             xk = cx + (k - 1.5) * (ob.w * 0.24)
