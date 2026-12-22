@@ -102,6 +102,17 @@ def _tower(surf, x, base_y, w, h, color):
     _poly(surf, color, [(x - w / 2 - 3, base_y - h), (x + w / 2 + 3, base_y - h), (x, base_y - h - w * 1.25)])
 
 
+def _lock_icon(surf, x, y, color, scale=1.0):
+    """Small padlock glyph centred around (x, y), used on combat-sealed doors."""
+    w = 14.0 * scale
+    h = 11.0 * scale
+    _rr(surf, color, x - w / 2, y - h / 2 + 2 * scale, w, h, max(2, int(3 * scale)))
+    r = 5.0 * scale
+    rect = pygame.Rect(int(x - r), int(y - h / 2 - r + 3 * scale), int(2 * r), int(2 * r))
+    pygame.draw.arc(surf, color, rect, 0.0, math.pi, max(1, int(2.5 * scale)))
+    _circ(surf, (30, 20, 40), x, y + 2.5 * scale, max(1.0, 1.8 * scale))
+
+
 def _rune_points(rune_name, cx, cy, size):
     """Polyline / shape points for drawing a rune glyph."""
     if rune_name == "triangle":
@@ -359,35 +370,50 @@ class Renderer:
 
         # floor hatch (down door)
         hatch = room.get("hatch")
+        sealed = game.combat_locked()
         if hatch and any(d["side"] == "D" for d in room["doors"]):
             hx = hatch["x"]
             pulse = 0.5 + 0.5 * math.sin(t * 3.5)
-            self._blit_glow(s, hx, GROUND_Y + 2, int(42 + pulse * 8), (150, 120, 255), 80)
-            _rr(s, (86, 64, 142), hx - 36, GROUND_Y - 12, 72, 16, 6)
+            gcol = (255, 120, 110) if sealed else (150, 120, 255)
+            self._blit_glow(s, hx, GROUND_Y + 2, int(42 + pulse * 8), gcol, 80)
+            _rr(s, (86, 64, 142) if not sealed else (126, 70, 80), hx - 36, GROUND_Y - 12, 72, 16, 6)
             _rr(s, (12, 8, 26), hx - 30, GROUND_Y - 10, 60, 12, 5)
-            _rr(s, (30, 20, 60), hx - 24, GROUND_Y - 6, 48, 8, 4)
-            for k in range(3):
-                a = 150 + 80 * math.sin(t * 5.0 - k * 0.9)
-                _poly(s, (min(255, a), min(255, a), 255), [
-                    (hx - 14 + k * 11, GROUND_Y - 4), (hx - 7 + k * 11, GROUND_Y + 2), (hx + k * 11, GROUND_Y - 4)])
+            _rr(s, (30, 20, 60) if not sealed else (70, 28, 40), hx - 24, GROUND_Y - 6, 48, 8, 4)
+            if sealed:
+                _lock_icon(s, hx, GROUND_Y - 20, (255, 160, 140), 0.85)
+            else:
+                for k in range(3):
+                    a = 150 + 80 * math.sin(t * 5.0 - k * 0.9)
+                    _poly(s, (min(255, a), min(255, a), 255), [
+                        (hx - 14 + k * 11, GROUND_Y - 4), (hx - 7 + k * 11, GROUND_Y + 2), (hx + k * 11, GROUND_Y - 4)])
             p = game.player
             if not p.dead and p.on_ground and abs(p.x - hx) <= 46.0:
-                self._text(s, "Hold S / ↓ to descend", 14, (255, 236, 170), (hx, GROUND_Y - 34),
-                           "midbottom", bold=True, shadow=True)
+                if sealed:
+                    self._text(s, "Sealed - defeat all enemies", 13, (255, 160, 140), (hx, GROUND_Y - 34),
+                               "midbottom", bold=True, shadow=True)
+                else:
+                    self._text(s, "Hold S / ↓ to descend", 14, (255, 236, 170), (hx, GROUND_Y - 34),
+                               "midbottom", bold=True, shadow=True)
 
         # upper portal (up door)
         upper = room.get("upper")
         if upper and any(d["side"] == "U" for d in room["doors"]):
             ux, uy = upper["x"], upper["y"]
             pulse = 0.5 + 0.5 * math.sin(t * 3.2)
-            self._blit_glow(s, ux, uy - 46, int(62 + pulse * 10), (150, 120, 255), 110)
-            _rr(s, (150, 120, 235), ux - 27, uy - 92, 54, 92, 22)
-            _rr(s, (24, 16, 52), ux - 21, uy - 86, 42, 86, 18)
-            for k in range(3):
-                yy = uy - 30 - k * 16
-                c = (170 + 40 * pulse, 150 + 30 * pulse, 255)
-                _line(s, c, (ux - 9, yy + 7), (ux, yy), 3)
-                _line(s, c, (ux + 9, yy + 7), (ux, yy), 3)
+            gcol = (255, 120, 110) if sealed else (150, 120, 255)
+            bcol = (240, 110, 110) if sealed else (150, 120, 235)
+            icol = (60, 26, 38) if sealed else (24, 16, 52)
+            self._blit_glow(s, ux, uy - 46, int(62 + pulse * 10), gcol, 110)
+            _rr(s, bcol, ux - 27, uy - 92, 54, 92, 22)
+            _rr(s, icol, ux - 21, uy - 86, 42, 86, 18)
+            if sealed:
+                _lock_icon(s, ux, uy - 52, (255, 170, 150), 1.2)
+            else:
+                for k in range(3):
+                    yy = uy - 30 - k * 16
+                    c = (170 + 40 * pulse, 150 + 30 * pulse, 255)
+                    _line(s, c, (ux - 9, yy + 7), (ux, yy), 3)
+                    _line(s, c, (ux + 9, yy + 7), (ux, yy), 3)
 
         # horizontal doors (left / right) with optional rune barrier
         for door in room["doors"]:
@@ -417,6 +443,15 @@ class Renderer:
             for yy in range(438, 592, 26):
                 _line(s, (*[int(c * 0.75) for c in rcol],), (x0 + 4, yy), (x0 + 28, yy), 2)
             self._draw_rune_glyph(s, door["rune"], cx, 510, 11, (245, 240, 255), 2)
+            return
+        if game.combat_locked():
+            # sealed while enemies are still alive in this room
+            self._blit_glow(s, cx, 510, int(46 + pulse * 8), (255, 110, 100), 90)
+            _rr(s, (70, 28, 40), x0 + 1, 448, 26, 152, 8)
+            _rr(s, (248, 120, 110), x0 + 1, 448, 26, 152, 8, 2)
+            for yy in range(470, 592, 24):
+                _line(s, (170, 76, 78), (x0 + 5, yy), (x0 + 23, yy), 3)
+            _lock_icon(s, cx, 520, (255, 170, 150), 1.0)
             return
         # open portal
         self._blit_glow(s, cx, 520, int(46 + pulse * 8), (150, 120, 255), 95)
@@ -1162,6 +1197,9 @@ class Renderer:
         cx = PLAY_W // 2
         self._text(s, game.room["name"], 22, (255, 236, 190), (cx, 18), "midtop", bold=True, shadow=True)
         boss = next((e for e in game.enemies if e.kind == "boss" and e.alive), None)
+        if boss is None and game.result is None and game.combat_locked():
+            self._text(s, "Doors sealed - defeat all enemies to leave", 12, (255, 170, 150), (cx, 47),
+                       "midtop", bold=True, shadow=True)
         if boss is not None and game.result is None:
             bw = 420
             bx = cx - bw // 2

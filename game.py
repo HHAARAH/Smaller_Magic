@@ -330,6 +330,7 @@ class Game:
             "frozen": set(),
             "spells": set(STARTER_SPELLS),
             "visited": set(),
+            "cleared": set(),
             "codex": {
                 "spells": set(STARTER_SPELLS),
                 "monsters": set(),
@@ -450,14 +451,17 @@ class Game:
         self.rune_target = None
         self.mouse_stroke = None
         self.rune_feedback = None
+        room_cleared = room_id in self.progress["cleared"]
         self.boss_spawned = False
-        self.boss_t = 1.1 if room.get("boss") else 0.0
+        self.boss_t = 1.1 if (room.get("boss") and not room_cleared) else 0.0
 
         for kind, x, y in room["enemies"]:
+            self._discover("monsters", kind)
+            if room_cleared:
+                continue  # defeated rooms stay cleared: no respawns
             e = Enemy(kind, x, y)
             e.entered = 6.0 <= e.x <= PLAY_W - 6.0
             self.enemies.append(e)
-            self._discover("monsters", kind)
 
         self.obstacles = []
         for od in room["obstacles"]:
@@ -494,6 +498,14 @@ class Game:
 
     def _door_ready(self, door):
         return "key" not in door or door["key"] in self.progress["unlocked"]
+
+    def combat_locked(self):
+        """True while monsters (or a pending boss) are still alive: all exits stay sealed."""
+        if self.result is not None:
+            return False
+        if any(e.alive for e in self.enemies):
+            return True
+        return bool(self.room.get("boss")) and not self.boss_spawned
 
     def _door_zone(self, door):
         side = door["side"]
@@ -653,6 +665,15 @@ class Game:
 
         self._update_player(dt, move, jump, up, down)
 
+        # remember cleared rooms before any door transition, so leaving on the killing blow
+        # still marks the room as cleared and its monsters never respawn
+        if (self.room["enemies"] and not self.room.get("boss") and
+                self.room_id not in self.progress["cleared"] and
+                not any(e.alive for e in self.enemies)):
+            self.progress["cleared"].add(self.room_id)
+            self.add_floater(self.player.x, self.player.y - 112.0, "Room cleared!", (150, 240, 170), 18, life=1.2)
+            self._sfx("wave", 0.5)
+
         # door transitions
         if self.doors_cd <= 0.0 and self.result is None:
             prect = player_rect(self.player)
@@ -671,6 +692,14 @@ class Game:
                     # floor hatches only open when the player deliberately holds down
                     if not down or not self.player.on_ground or self.player.y < GROUND_Y - 1.0:
                         continue
+                if self.combat_locked():
+                    if self._deny_t <= 0.0:
+                        self._deny_t = 0.5
+                        fx = _clamp(self.player.x, 130.0, PLAY_W - 130.0)
+                        self.add_floater(fx, self.player.y - 118.0, "Defeat all enemies first!",
+                                         (255, 170, 140), 15, life=0.6)
+                        self._sfx("deny", 0.5)
+                    continue
                 self._use_door(door)
                 return
 
@@ -696,7 +725,8 @@ class Game:
         self.nearest = self._nearest_enemy(self.player.x, self.player.y - 40.0)
 
     def _update_room(self, dt):
-        if self.room.get("boss") and not self.boss_spawned and self.result is None:
+        if (self.room.get("boss") and not self.boss_spawned and self.result is None and
+                self.room_id not in self.progress["cleared"]):
             self.boss_t -= dt
             if self.boss_t <= 0.0:
                 self.boss_spawned = True

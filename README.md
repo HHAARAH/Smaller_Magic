@@ -12,6 +12,9 @@ all sound effects are synthesized with numpy at startup.
 
 - 8-room dungeon laid out on a 2 x 4 grid: exploration, ladders, one-way platforms, elemental
   obstacles, rune-locked doors and rune-locked chests, optional healing spring room
+- Room locks: every exit (doors, portals, floor hatches) is sealed while monsters in the current
+  room are alive; all exits reopen once the room is cleared
+- Cleared rooms stay cleared: defeated monsters never respawn when you come back
 - 6 spells, each cast with a unique **prep -> release** gesture combo; every spell auto-targets
   the nearest enemy (or the nearest obstacle it can affect)
 - 3 new spells hidden in rune chests: Water Jet, Fire Rocket and Frost
